@@ -29,7 +29,7 @@ flowchart LR
 - **3-Stage Multi-Hop Pipeline (`① Entry → ② Relay Pool → ③ Final Exit`)**
   - Visual pipeline builder supporting multi-node relay pools (`fallback` / `url-test`) chained via Mihomo `dialer-proxy`.
 - **Physical NIC Locking + Session-Scoped Windows Firewall Guard**
-  - Bind outbound traffic to a specific Windows IPv4 interface (`interface-name` + `source_address`), preventing proxy traffic from leaking onto restricted or campus networks.
+  - Bind outbound traffic to a specific Windows IPv4 interface (`interface-name` + `source_address`), preventing proxy traffic from leaking onto restricted or organizational networks.
   - Optional **Auto Firewall Hard Lock** via native `HNetCfg.FwPolicy2` COM API: locks outbound source IPv4 on connect, hot-updates on DHCP IP changes, and cleans up automatically on disconnect/exit.
   - Built-in **5-Step NIC Isolation Audit** with live process TCP connection table (works across Mihomo, SSH, and HTTP/SOCKS5 bridge sessions).
 - **Interface-Bound Dual-Mode Batch Speed Test & Google GeoIP Guard**

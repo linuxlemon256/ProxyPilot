@@ -29,7 +29,7 @@ flowchart LR
 - **三段式多跳链路（`① 入口 → ② 中转池 → ③ 落地出口`）**
   - 可视化组装多跳代理，支持中转池自动故障转移（`fallback`）或测速选优（`url-test`），底层通过 Mihomo `dialer-proxy` 无缝串联。
 - **物理网口锁定 + 会话级 Windows 防火墙硬锁**
-  - 可将代理出站严格锁定到指定 Windows IPv4 网卡（`interface-name` + `source_address`），多网卡环境下（如校园网 + 独立热点/代理专线）绝不串网泄露。
+  - 可将代理出站严格锁定到指定 Windows IPv4 网卡（`interface-name` + `source_address`），多网卡环境下（如组织内网 + 独立热点/代理专线）绝不串网泄露。
   - 可选开启 **自动防火墙硬锁**（基于原生 `HNetCfg.FwPolicy2` COM API，先写新规则再删旧规则）：连接时自动锁死非指定网口，DHCP 换 IP 自动热同步，断开/退出时自动清理不留残留。
   - 内置 **5 步全链路网口隔离审计** 与实时进程 TCP 连接表（全面支持 Mihomo 核心、SSH 隧道与 HTTP/SOCKS5 桥接会话）。
 - **指定网口双模式批量测速 + Google 地区复核**
