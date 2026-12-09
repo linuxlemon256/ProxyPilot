@@ -1,6 +1,23 @@
 # ProxyPilot
 
-A lightweight Windows desktop proxy tunnel manager, multi-hop chain builder, and anti-leak application launcher built with Python + Tkinter + Mihomo.
+<p align="center">
+  <strong>English</strong> | <a href="./README_CN.md">简体中文</a>
+</p>
+
+A lightweight Windows desktop proxy tunnel manager, multi-hop chain builder, and anti-leak application launcher built with **Python + Tkinter + Mihomo**.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Apps["Isolated Apps / Browsers\n(Chromium Flags + Clean Env + PAC/TUN)"] --> Local["Local Proxy Entry\n127.0.0.1:17890"]
+    Local --> Engine["ProxyPilot Engine\n(Mihomo Core / Bridge / SSH)"]
+    Engine -->|"NIC Lock + HNetCfg COM Firewall"| NIC["Selected Physical NIC\n(e.g. WLAN / LAN)"]
+    NIC --> Pipeline["3-Stage Pipeline\n① Entry → ② Relay Pool → ③ Final Exit"]
+    Pipeline --> Guard["Exit & Google GeoIP Guard\n(IPv4/IPv6 + YouTube GL + Search + Gemini + OAuth2)"]
+```
 
 ---
 
@@ -9,16 +26,16 @@ A lightweight Windows desktop proxy tunnel manager, multi-hop chain builder, and
 - **10 Proxy Protocols & Share-Link / YAML Importer**
   - Supports **SSH** (key & Paramiko password tunnel with keepalive), **HTTP/HTTPS**, **SOCKS5**, **VLESS** (TLS / Reality), **VMess**, **Trojan**, **Shadowsocks (SS)**, **Hysteria2**, **Mieru**, and **AnyTLS**.
   - One-click import from share URIs (`vless://`, `vmess://`, `trojan://`, `ss://`, `hy2://`, `mierus://`, `http(s)://`, `socks5://`) or local Clash / Mihomo YAML subscription files (strictly local read-only, zero automatic network fetches).
-- **3-Stage Multi-Hop Pipeline (`Entry -> Relay Pool -> Final Exit`)**
+- **3-Stage Multi-Hop Pipeline (`① Entry → ② Relay Pool → ③ Final Exit`)**
   - Visual pipeline builder supporting multi-node relay pools (`fallback` / `url-test`) chained via Mihomo `dialer-proxy`.
 - **Physical NIC Locking + Session-Scoped Windows Firewall Guard**
-  - Bind outbound traffic to a specific Windows IPv4 interface (`interface-name` + `source_address`), preventing proxy traffic from leaking onto restricted/campus networks.
+  - Bind outbound traffic to a specific Windows IPv4 interface (`interface-name` + `source_address`), preventing proxy traffic from leaking onto restricted or campus networks.
   - Optional **Auto Firewall Hard Lock** via native `HNetCfg.FwPolicy2` COM API: locks outbound source IPv4 on connect, hot-updates on DHCP IP changes, and cleans up automatically on disconnect/exit.
-  - Built-in **5-Step NIC Isolation Audit** with live process TCP connection table.
-- **Interface-Bound Dual-Mode Batch Speed Test & Google GeoIP Verification**
-  - Batch-test local subscription nodes concurrently through the selected NIC using either **Fast (HTTP `gstatic/generate_204` + `unified-delay`)** or **Strict (HTTPS `google.com/generate_204`)** mode.
+  - Built-in **5-Step NIC Isolation Audit** with live process TCP connection table (works across Mihomo, SSH, and HTTP/SOCKS5 bridge sessions).
+- **Interface-Bound Dual-Mode Batch Speed Test & Google GeoIP Guard**
+  - Batch-test local subscription nodes concurrently through the selected NIC using **Fast (HTTP `gstatic/generate_204` + `unified-delay`)** or **Strict (HTTPS `google.com/generate_204`)** mode.
   - Automatically inherits subscription `proxy-server-nameserver` without domestic DNS racing.
-  - **Google GeoIP & Service Guard**: verifies YouTube `INNERTUBE_CONTEXT_GL`, Google Search ccTLD redirect, Gemini availability, OAuth2 reachability, and IPv6 leak status.
+  - **Google GeoIP & Service Verification**: checks YouTube `INNERTUBE_CONTEXT_GL`, Google Search ccTLD redirect, Gemini availability, OAuth2 latency, and IPv6 leak status — plus one-click **Top 3 → Relay Pool** and batch **Check Google Geo**.
 - **Anti-Leak App Isolation & Desktop Shortcuts**
   - Per-app profile binding, Chromium/Electron isolation flags (WebRTC & DNS leak protection), fail-closed PAC/TUN modes, global shared domain list, and headless `--launch` isolated desktop shortcuts.
 - **Native Windows 11 Experience**
