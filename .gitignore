@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.venv/
+venv/
+
+# Build & packaging artifacts
+build/
+dist/
+.tmp/
+*.spec
+*.exe
+*.exe.old*
+*.exe.stable
+bin/
+downloads/
+
+# Local runtime state & logs
+*.log
+profiles.json
+custom_nodes.json
+mihomo*.yaml
+proxy-backup.json
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
