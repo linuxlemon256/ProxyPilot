@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./proxypilot.ico" alt="ProxyPilot Logo" width="72" height="72" />
+<img src="./assets/proxypilot.ico" alt="ProxyPilot Logo" width="72" height="72" />
 
 # ProxyPilot
 
@@ -127,7 +127,7 @@ flowchart LR
 git clone https://github.com/linuxlemon256/ProxyPilot.git
 cd ProxyPilot
 pip install -r requirements.txt
-python proxypilot.py
+python main.py
 ```
 
 Run the unit test suite:
@@ -140,8 +140,14 @@ python -m unittest discover -v
 
 ```powershell
 pip install pyinstaller
+python scripts/build.py
+```
+
+Or invoke PyInstaller directly:
+
+```powershell
 python -m PyInstaller --noconfirm --clean --onefile --windowed --name ProxyPilot `
-  --icon proxypilot.ico --add-data "proxypilot.ico;." proxypilot.py
+  --paths src --icon assets/proxypilot.ico --add-data "assets/proxypilot.ico;." main.py
 ```
 
 The standalone binary will be generated at `dist/ProxyPilot.exe`.
@@ -180,19 +186,28 @@ ProxyPilot.exe --launch --restart --profile "Work-US" --app "Chrome"
 
 ```text
 ProxyPilot/
-├── proxypilot.py            # Main GUI application, pipeline engine, NIC audit & CLI launcher
-├── proxy_protocols.py       # 10-protocol schemas, URI/YAML parsers, Mihomo config & local bridges
-├── exit_guard.py            # IPv4/IPv6 leak checks & Google GeoIP/YouTube/Gemini/OAuth2 verifier
-├── tray_helper.py           # Native Win32 ctypes system tray & single-instance IPC wakeup
-├── credential_store.py      # Windows DPAPI encrypted credential storage
-├── ssh_password_tunnel.py   # Paramiko SSH password tunnel with keepalive
-├── i18n.py                  # Multi-language localization (en, zh_CN, ja, ko, es)
-├── build.py                 # PyInstaller packaging helper
-├── proxypilot.ico           # Application and system tray icon
-├── requirements.txt         # Python dependencies
-├── test_proxypilot.py       # Core engine & GUI logic unit tests
-├── test_features.py         # Multi-hop, DNS anti-leak, NIC audit & firewall unit tests
-└── test_i18n.py             # Localization consistency tests
+├── assets/
+│   └── proxypilot.ico           # Application and system tray icon
+├── scripts/
+│   └── build.py                 # PyInstaller packaging helper
+├── src/
+│   ├── proxypilot.py            # Main GUI application, pipeline engine, NIC audit & CLI launcher
+│   ├── proxy_protocols.py       # 10-protocol schemas, URI/YAML parsers, Mihomo config & local bridges
+│   ├── exit_guard.py            # IPv4/IPv6 leak checks & Google GeoIP/YouTube/Gemini/OAuth2 verifier
+│   ├── tray_helper.py           # Native Win32 ctypes system tray & single-instance IPC wakeup
+│   ├── credential_store.py      # Windows DPAPI encrypted credential storage
+│   ├── ssh_password_tunnel.py   # Paramiko SSH password tunnel with keepalive
+│   └── i18n.py                  # Multi-language localization (en, zh_CN, ja, ko, es)
+├── tests/
+│   ├── __init__.py              # Test bootstrap exposing src/ to unittest discovery
+│   ├── test_proxypilot.py       # Core engine & GUI logic unit tests
+│   ├── test_features.py         # Multi-hop, DNS anti-leak, NIC audit & firewall unit tests
+│   └── test_i18n.py             # Localization consistency tests
+├── main.py                      # Application entry point
+├── requirements.txt             # Python dependencies
+├── LICENSE                      # MIT License
+├── README.md                    # English documentation
+└── README_CN.md                 # Simplified Chinese documentation
 ```
 
 ---

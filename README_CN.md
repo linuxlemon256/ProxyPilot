@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./proxypilot.ico" alt="ProxyPilot Logo" width="72" height="72" />
+<img src="./assets/proxypilot.ico" alt="ProxyPilot Logo" width="72" height="72" />
 
 # ProxyPilot
 
@@ -127,7 +127,7 @@ flowchart LR
 git clone https://github.com/linuxlemon256/ProxyPilot.git
 cd ProxyPilot
 pip install -r requirements.txt
-python proxypilot.py
+python main.py
 ```
 
 运行完整单元测试：
@@ -140,8 +140,14 @@ python -m unittest discover -v
 
 ```powershell
 pip install pyinstaller
+python scripts/build.py
+```
+
+或手动执行 PyInstaller 命令：
+
+```powershell
 python -m PyInstaller --noconfirm --clean --onefile --windowed --name ProxyPilot `
-  --icon proxypilot.ico --add-data "proxypilot.ico;." proxypilot.py
+  --paths src --icon assets/proxypilot.ico --add-data "assets/proxypilot.ico;." main.py
 ```
 
 打包完成后，独立可执行文件位于 `dist/ProxyPilot.exe`。
@@ -180,19 +186,28 @@ ProxyPilot.exe --launch --restart --profile "Work-US" --app "Chrome"
 
 ```text
 ProxyPilot/
-├── proxypilot.py            # 主 GUI 程序、多跳引擎、网口审计与 CLI 启动器
-├── proxy_protocols.py       # 10 大协议定义、分享链接/YAML 解析、Mihomo 配置生成与本地桥接
-├── exit_guard.py            # IPv4/IPv6 泄露检测与 Google 归属地/YouTube/Gemini/OAuth2 校验
-├── tray_helper.py           # 原生 Win32 ctypes 系统托盘与单实例唤醒
-├── credential_store.py      # Windows DPAPI 本地加密凭据存储
-├── ssh_password_tunnel.py   # Paramiko SSH 密码隧道与心跳保活
-├── i18n.py                  # 多语言国际化词典（en / zh_CN / ja / ko / es）
-├── build.py                 # PyInstaller 打包辅助脚本
-├── proxypilot.ico           # 程序与系统托盘图标
-├── requirements.txt         # Python 依赖清单
-├── test_proxypilot.py       # 核心逻辑与界面状态单元测试
-├── test_features.py         # 多跳链路、防 DNS 泄露、网口审计与防火墙单元测试
-└── test_i18n.py             # 多语言键完整性测试
+├── assets/
+│   └── proxypilot.ico           # 程序与系统托盘图标
+├── scripts/
+│   └── build.py                 # PyInstaller 打包辅助脚本
+├── src/
+│   ├── proxypilot.py            # 主 GUI 程序、多跳引擎、网口审计与 CLI 启动器
+│   ├── proxy_protocols.py       # 10 大协议定义、分享链接/YAML 解析、Mihomo 配置生成与本地桥接
+│   ├── exit_guard.py            # IPv4/IPv6 泄露检测与 Google 归属地/YouTube/Gemini/OAuth2 校验
+│   ├── tray_helper.py           # 原生 Win32 ctypes 系统托盘与单实例唤醒
+│   ├── credential_store.py      # Windows DPAPI 本地加密凭据存储
+│   ├── ssh_password_tunnel.py   # Paramiko SSH 密码隧道与心跳保活
+│   └── i18n.py                  # 多语言国际化词典（en / zh_CN / ja / ko / es）
+├── tests/
+│   ├── __init__.py              # 单元测试引导（自动将 src/ 加入模块搜索路径）
+│   ├── test_proxypilot.py       # 核心逻辑与界面状态单元测试
+│   ├── test_features.py         # 多跳链路、防 DNS 泄露、网口审计与防火墙单元测试
+│   └── test_i18n.py             # 多语言键完整性测试
+├── main.py                      # 程序主入口
+├── requirements.txt             # Python 依赖清单
+├── LICENSE                      # MIT 开源协议
+├── README.md                    # 英文说明文档
+└── README_CN.md                 # 简体中文说明文档
 ```
 
 ---

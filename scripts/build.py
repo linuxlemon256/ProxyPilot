@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 APP = "ProxyPilot"
 EXE = DIST / f"{APP}.exe"
@@ -94,10 +94,29 @@ def build() -> int:
 
     print("Building...")
     try:
-        result = subprocess.run(
-            [sys.executable, "-m", "PyInstaller", "--noconfirm", f"{APP}.spec"],
-            cwd=ROOT,
-        )
+        spec_file = ROOT / f"{APP}.spec"
+        if spec_file.is_file():
+            cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", str(spec_file)]
+        else:
+            cmd = [
+                sys.executable,
+                "-m",
+                "PyInstaller",
+                "--noconfirm",
+                "--clean",
+                "--onefile",
+                "--windowed",
+                "--name",
+                APP,
+                "--paths",
+                str(ROOT / "src"),
+                "--icon",
+                str(ROOT / "assets" / "proxypilot.ico"),
+                "--add-data",
+                f"{ROOT / 'assets' / 'proxypilot.ico'};.",
+                str(ROOT / "main.py"),
+            ]
+        result = subprocess.run(cmd, cwd=ROOT)
         if result.returncode == 0 and EXE.exists():
             if BACKUP.exists():
                 BACKUP.unlink()

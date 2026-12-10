@@ -447,18 +447,21 @@ def build_pac_script(local_port: int, domains=None, *, fail_closed: bool = False
 
 
 def find_mihomo_core(saved_path: str = "") -> str | None:
-    app_dir = (
-        Path(sys.executable).resolve().parent
-        if getattr(sys, "frozen", False)
-        else Path(__file__).resolve().parent
-    )
-    candidates = (
-        saved_path,
-        str(app_dir / "mihomo.exe"),
-        str(app_dir / "bin" / "mihomo.exe"),
-        shutil.which("mihomo.exe") or "",
-        shutil.which("mihomo") or "",
-        str(Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Programs" / "FlClash" / "mihomo.exe"),
+    if getattr(sys, "frozen", False):
+        app_dirs = (Path(sys.executable).resolve().parent,)
+    else:
+        src_dir = Path(__file__).resolve().parent
+        app_dirs = (src_dir.parent, src_dir)
+    candidates = [saved_path]
+    for app_dir in app_dirs:
+        candidates.append(str(app_dir / "mihomo.exe"))
+        candidates.append(str(app_dir / "bin" / "mihomo.exe"))
+    candidates.extend(
+        (
+            shutil.which("mihomo.exe") or "",
+            shutil.which("mihomo") or "",
+            str(Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Programs" / "FlClash" / "mihomo.exe"),
+        )
     )
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
@@ -941,6 +944,7 @@ class ProxyPilot(tk.Tk):
             if meipass:
                 candidates.append(Path(meipass) / "proxypilot.ico")
             candidates.append(Path(sys.executable).resolve().parent / "proxypilot.ico")
+        candidates.append(Path(__file__).resolve().parent.parent / "assets" / "proxypilot.ico")
         candidates.append(Path(__file__).resolve().parent / "proxypilot.ico")
         for ico in candidates:
             if ico.is_file():
@@ -6096,7 +6100,7 @@ def run_cli_launch(argv: list[str]) -> int:
             sess.stop()
 
 
-if __name__ == "__main__":
+def main() -> None:
     cli_rc = run_cli_launch(sys.argv[1:])
     if cli_rc >= 0:
         raise SystemExit(cli_rc)
@@ -6123,3 +6127,7 @@ if __name__ == "__main__":
     finally:
         app._stop_tray()
         guard.release()
+
+
+if __name__ == "__main__":
+    main()
