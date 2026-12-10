@@ -115,11 +115,8 @@ flowchart LR
 ### Option 1: Download Prebuilt Binary (Recommended)
 
 1. Download `ProxyPilot.exe` from the [GitHub Releases](https://github.com/linuxlemon256/ProxyPilot/releases) page.
-2. Place `mihomo.exe` in one of the following auto-discovered locations (or browse to it inside the app):
-   - Same folder as `ProxyPilot.exe` (`./mihomo.exe`)
-   - `./bin/mihomo.exe`
-   - Any directory in your system `PATH`
-3. Launch `ProxyPilot.exe`.
+2. Launch `ProxyPilot.exe` and click **Mihomo Core… → Download Latest** to automatically fetch and install the latest official `mihomo.exe` into `./bin/mihomo.exe` (supports optional GitHub mirror prefixes and active local proxy).
+   - Or manually place `mihomo.exe` in `./mihomo.exe`, `./bin/mihomo.exe`, or system `PATH`.
 
 ### Option 2: Run from Source
 
@@ -197,6 +194,7 @@ ProxyPilot/
 │   ├── tray_helper.py           # Native Win32 ctypes system tray & single-instance IPC wakeup
 │   ├── credential_store.py      # Windows DPAPI encrypted credential storage
 │   ├── ssh_password_tunnel.py   # Paramiko SSH password tunnel with keepalive
+│   ├── mihomo_downloader.py     # Built-in one-click Mihomo Windows binary downloader
 │   └── i18n.py                  # Multi-language localization (en, zh_CN, ja, ko, es)
 ├── tests/
 │   ├── __init__.py              # Test bootstrap exposing src/ to unittest discovery

@@ -45,6 +45,7 @@ from exit_guard import (
     verify_exit_consistency,
 )
 from i18n import LANGUAGES, detect_system_language, normalize_language, translate
+from mihomo_downloader import default_mihomo_install_path, download_mihomo_core
 from tray_helper import SingleInstanceGuard, SystemTrayController
 from proxy_protocols import (
     BRIDGE_PROTOCOL_TYPES,
@@ -458,6 +459,7 @@ def find_mihomo_core(saved_path: str = "") -> str | None:
         candidates.append(str(app_dir / "bin" / "mihomo.exe"))
     candidates.extend(
         (
+            str(CONFIG_DIR / "bin" / "mihomo.exe"),
             shutil.which("mihomo.exe") or "",
             shutil.which("mihomo") or "",
             str(Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Programs" / "FlClash" / "mihomo.exe"),
@@ -1315,6 +1317,9 @@ class ProxyPilot(tk.Tk):
         ttk.Button(profile_row, text=self.t("save"), command=self._save_selected_profile).pack(side="left", padx=2)
         ttk.Button(profile_row, text=self.t("delete"), command=self._delete_selected_profile).pack(side="left", padx=2)
         ttk.Button(profile_row, text=self.t("test_proxy"), command=self._test_proxy).pack(side="right")
+        ttk.Button(profile_row, text=self.t("mihomo_core_btn"), command=self._open_mihomo_core_dialog).pack(
+            side="right", padx=(0, 6)
+        )
         ttk.Checkbutton(
             profile_row,
             text=self.t("close_to_tray"),
@@ -4645,20 +4650,210 @@ class ProxyPilot(tk.Tk):
     def _is_admin() -> bool:
         return is_windows_admin()
 
+    def _open_mihomo_core_dialog(self) -> str | None:
+        dlg = tk.Toplevel(self)
+        dlg.title(self.t("mihomo_dl_title"))
+        dlg.transient(self)
+        dlg.grab_set()
+        dlg.resizable(False, False)
+        dlg.configure(bg=self.cget("bg"))
+
+        result_path: list[str | None] = [find_mihomo_core(str(self.settings.get("mihomo_core", "")))]
+        cancel_flag = threading.Event()
+        downloading = [False]
+
+        container = ttk.Frame(dlg, padding=14)
+        container.pack(fill="both", expand=True)
+
+        current_var = tk.StringVar(value=result_path[0] or self.t("mihomo_dl_not_found"))
+        target_path = default_mihomo_install_path(fallback_dir=CONFIG_DIR)
+        mirror_var = tk.StringVar(value=str(self.settings.get("github_mirror", "")))
+        status_var = tk.StringVar(value="")
+
+        ttk.Label(container, text=self.t("mihomo_dl_current")).grid(row=0, column=0, sticky="w", pady=(0, 4))
+        ttk.Label(container, textvariable=current_var, style="Muted.TLabel", wraplength=440).grid(
+            row=0, column=1, sticky="w", padx=(8, 0), pady=(0, 4)
+        )
+
+        ttk.Label(container, text=self.t("mihomo_dl_target")).grid(row=1, column=0, sticky="w", pady=(0, 6))
+        ttk.Label(container, text=str(target_path), style="Muted.TLabel", wraplength=440).grid(
+            row=1, column=1, sticky="w", padx=(8, 0), pady=(0, 6)
+        )
+
+        ttk.Label(container, text=self.t("mihomo_dl_mirror")).grid(row=2, column=0, sticky="w", pady=(0, 2))
+        mirror_entry = ttk.Entry(container, textvariable=mirror_var, width=48)
+        mirror_entry.grid(row=2, column=1, sticky="ew", padx=(8, 0), pady=(0, 2))
+        ttk.Label(container, text=self.t("mihomo_dl_mirror_hint"), style="Muted.TLabel", wraplength=440).grid(
+            row=3, column=1, sticky="w", padx=(8, 0), pady=(0, 10)
+        )
+
+        progress = ttk.Progressbar(container, mode="determinate", maximum=100, length=440)
+        progress.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        ttk.Label(container, textvariable=status_var, style="Muted.TLabel", wraplength=540).grid(
+            row=5, column=0, columnspan=2, sticky="w", pady=(0, 10)
+        )
+
+        btn_row = ttk.Frame(container)
+        btn_row.grid(row=6, column=0, columnspan=2, sticky="e")
+
+        def fmt_mb(n: int) -> str:
+            return f"{n / (1024 * 1024):.1f} MB"
+
+        def on_browse() -> None:
+            selected = filedialog.askopenfilename(
+                parent=dlg,
+                title=self.t("msg_choose_mihomo"),
+                filetypes=(("Mihomo", "mihomo.exe"), (self.t("filetype_apps"), "*.exe")),
+            )
+            if selected:
+                self.settings["mihomo_core"] = selected
+                self._save_settings()
+                result_path[0] = selected
+                current_var.set(selected)
+                dlg.destroy()
+
+        def on_close() -> None:
+            cancel_flag.set()
+            dlg.destroy()
+
+        def on_download() -> None:
+            if downloading[0]:
+                return
+            downloading[0] = True
+            cancel_flag.clear()
+            mirror = mirror_var.get().strip()
+            self.settings["github_mirror"] = mirror
+            self._save_settings()
+            dl_btn.configure(state="disabled")
+            browse_btn.configure(state="disabled")
+            progress.configure(mode="indeterminate")
+            progress.start(12)
+            status_var.set(self.t("mihomo_dl_fetching"))
+
+            proxy_url = ""
+            if self._tunnel_is_running() and self.active_local_port:
+                proxy_url = f"http://127.0.0.1:{self.active_local_port}"
+
+            def ui(fn) -> None:
+                try:
+                    if dlg.winfo_exists():
+                        dlg.after(0, fn)
+                except tk.TclError:
+                    pass
+
+            def on_progress(stage: str, done: int, total: int) -> None:
+                if stage == "fetching":
+                    ui(lambda: status_var.set(self.t("mihomo_dl_fetching")))
+                elif stage.startswith("downloading:"):
+                    asset_name = stage.split(":", 1)[1]
+                    if total > 0:
+                        pct = min(100.0, done * 100.0 / total)
+                        msg = self.t("mihomo_dl_downloading", name=asset_name, done=fmt_mb(done), total=fmt_mb(total))
+
+                        def _upd(p: float = pct, m: str = msg) -> None:
+                            progress.stop()
+                            progress.configure(mode="determinate", value=p)
+                            status_var.set(m)
+
+                        ui(_upd)
+                    else:
+                        msg = self.t("mihomo_dl_downloading", name=asset_name, done=fmt_mb(done), total="?")
+                        ui(lambda m=msg: status_var.set(m))
+                elif stage == "extracting":
+                    def _ext() -> None:
+                        progress.configure(mode="indeterminate")
+                        progress.start(12)
+                        status_var.set(self.t("mihomo_dl_extracting"))
+
+                    ui(_ext)
+
+            def worker() -> None:
+                try:
+                    installed, tag = download_mihomo_core(
+                        target_path,
+                        mirror_prefix=mirror,
+                        proxy_url=proxy_url,
+                        progress_callback=on_progress,
+                        cancel_check=cancel_flag.is_set,
+                    )
+                    installed_str = str(installed)
+
+                    def _ok() -> None:
+                        downloading[0] = False
+                        progress.stop()
+                        progress.configure(mode="determinate", value=100)
+                        self.settings["mihomo_core"] = installed_str
+                        self._save_settings()
+                        result_path[0] = installed_str
+                        current_var.set(installed_str)
+                        status_var.set(self.t("mihomo_dl_success", tag=tag, path=installed_str))
+                        self.status_var.set(f"Mihomo {tag}: {installed_str}")
+                        messagebox.showinfo(
+                            APP_NAME,
+                            self.t("mihomo_dl_success", tag=tag, path=installed_str),
+                            parent=dlg,
+                        )
+                        dlg.destroy()
+
+                    ui(_ok)
+                except InterruptedError:
+                    def _cancelled() -> None:
+                        downloading[0] = False
+                        progress.stop()
+                        dl_btn.configure(state="normal")
+                        browse_btn.configure(state="normal")
+                        status_var.set("")
+
+                    ui(_cancelled)
+                except Exception as exc:
+                    err_text = str(exc)
+
+                    def _fail() -> None:
+                        downloading[0] = False
+                        progress.stop()
+                        progress.configure(mode="determinate", value=0)
+                        dl_btn.configure(state="normal")
+                        browse_btn.configure(state="normal")
+                        status_var.set(self.t("mihomo_dl_failed", error=err_text))
+                        messagebox.showerror(
+                            APP_NAME,
+                            self.t("mihomo_dl_failed", error=err_text),
+                            parent=dlg,
+                        )
+
+                    ui(_fail)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        dl_btn = ttk.Button(btn_row, text=self.t("mihomo_dl_start"), style="Primary.TButton", command=on_download)
+        dl_btn.pack(side="left", padx=(0, 6))
+        browse_btn = ttk.Button(btn_row, text=self.t("mihomo_dl_browse"), command=on_browse)
+        browse_btn.pack(side="left", padx=(0, 6))
+        ttk.Button(btn_row, text=self.t("mihomo_dl_cancel"), command=on_close).pack(side="left")
+
+        dlg.protocol("WM_DELETE_WINDOW", on_close)
+        dlg.update_idletasks()
+        self.wait_window(dlg)
+        return result_path[0]
+
     def _choose_mihomo_core(self) -> str | None:
         detected = find_mihomo_core(str(self.settings.get("mihomo_core", "")))
         if detected:
             self.settings["mihomo_core"] = detected
             self._save_settings()
             return detected
-        selected = filedialog.askopenfilename(
-            title=self.t("msg_choose_mihomo"),
-            filetypes=(("Mihomo", "mihomo.exe"), (self.t("filetype_apps"), "*.exe")),
-        )
-        if selected:
-            self.settings["mihomo_core"] = selected
-            self._save_settings()
-            return selected
+        choice = messagebox.askyesnocancel(APP_NAME, self.t("mihomo_dl_prompt_missing"))
+        if choice is True:
+            return self._open_mihomo_core_dialog()
+        if choice is False:
+            selected = filedialog.askopenfilename(
+                title=self.t("msg_choose_mihomo"),
+                filetypes=(("Mihomo", "mihomo.exe"), (self.t("filetype_apps"), "*.exe")),
+            )
+            if selected:
+                self.settings["mihomo_core"] = selected
+                self._save_settings()
+                return selected
         return None
 
     def _build_bound_tun_upstreams(self) -> tuple[list[dict], dict[str, str], list[str]]:

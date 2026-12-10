@@ -115,11 +115,8 @@ flowchart LR
 ### 方式一：直接下载预编译版本（推荐）
 
 1. 前往 [GitHub Releases](https://github.com/linuxlemon256/ProxyPilot/releases) 下载 `ProxyPilot.exe`。
-2. 将 `mihomo.exe` 放在以下任一自动识别路径（或在软件界面中手动指定）：
-   - 与 `ProxyPilot.exe` 同级目录（`./mihomo.exe`）
-   - 同级 `bin` 目录（`./bin/mihomo.exe`）
-   - 系统环境变量 `PATH` 中
-3. 双击运行 `ProxyPilot.exe` 即可。
+2. 双击启动 `ProxyPilot.exe`，点击右上角 **「Mihomo 内核… → 一键下载最新内核」** 即可自动从官方 Releases 拉取并安装到 `./bin/mihomo.exe`（支持可选 GitHub 镜像前缀与当前活动代理加速）。
+   - 如需离线安装，也可手动将 `mihomo.exe` 放在 `./mihomo.exe`、`./bin/mihomo.exe` 或系统 `PATH` 中。
 
 ### 方式二：从源码运行
 
@@ -197,6 +194,7 @@ ProxyPilot/
 │   ├── tray_helper.py           # 原生 Win32 ctypes 系统托盘与单实例唤醒
 │   ├── credential_store.py      # Windows DPAPI 本地加密凭据存储
 │   ├── ssh_password_tunnel.py   # Paramiko SSH 密码隧道与心跳保活
+│   ├── mihomo_downloader.py     # 内置一键下载 / 安装 Mihomo Windows 内核模块
 │   └── i18n.py                  # 多语言国际化词典（en / zh_CN / ja / ko / es）
 ├── tests/
 │   ├── __init__.py              # 单元测试引导（自动将 src/ 加入模块搜索路径）
