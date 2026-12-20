@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import re
 import socket
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -234,6 +236,38 @@ def build_chromium_isolation_args(proxy_url: str, existing_args: list[str]) -> l
     return merged
 
 
+def strip_pyinstaller_env(base_env: Mapping[str, str], *, meipass: str | None = None) -> dict[str, str]:
+    """Remove PyInstaller _MEI* temp directories and runtime vars before spawning child apps.
+
+    Prevents launched desktop apps (e.g. Electron/Chrome/ChatGPT) from loading
+    VCRUNTIME140.dll from ProxyPilot's temporary _MEI folder, which would block
+    PyInstaller cleanup on exit ("Failed to remove temporary directory").
+    """
+    env = dict(base_env)
+    for pyi_key in ("_MEIPASS2", "TCL_LIBRARY", "TK_LIBRARY", "PYTHONHOME", "PYTHONPATH"):
+        env.pop(pyi_key, None)
+
+    active_mei = meipass if meipass is not None else str(getattr(sys, "_MEIPASS", "") or "")
+    norm_mei = os.path.normcase(os.path.normpath(active_mei)) if active_mei else ""
+
+    def _is_mei_entry(entry: str) -> bool:
+        cleaned = entry.strip().strip('"')
+        if not cleaned:
+            return False
+        norm = os.path.normcase(os.path.normpath(cleaned))
+        if norm_mei and (norm == norm_mei or norm.startswith(norm_mei + os.sep)):
+            return True
+        parts = [p.lower() for p in norm.replace("/", os.sep).split(os.sep) if p]
+        return any(p.startswith("_mei") and len(p) >= 8 for p in parts)
+
+    for key in list(env.keys()):
+        if key.upper() == "PATH":
+            entries = env[key].split(os.pathsep)
+            filtered = [e for e in entries if not _is_mei_entry(e)]
+            env[key] = os.pathsep.join(filtered)
+    return env
+
+
 def build_isolated_env(
     base_env: Mapping[str, str],
     proxy_url: str,
@@ -241,7 +275,7 @@ def build_isolated_env(
     strict_mode: bool = True,
     set_all_proxy: bool = False,
 ) -> dict[str, str]:
-    env = dict(base_env)
+    env = strip_pyinstaller_env(base_env)
     for stale_key in ("ALL_PROXY", "all_proxy", "SOCKS_PROXY", "socks_proxy"):
         env.pop(stale_key, None)
     env.update(

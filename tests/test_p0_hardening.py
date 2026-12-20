@@ -14,6 +14,7 @@ _SRC = str(Path(__file__).resolve().parent.parent / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
+from exit_guard import build_isolated_env, strip_pyinstaller_env
 from mihomo_downloader import (
     extract_mihomo_exe_from_zip,
     parse_sha256_digest,
@@ -136,6 +137,23 @@ class P0ProcessGuardAndReconnectTests(unittest.TestCase):
     def test_exponential_reconnect_backoff(self) -> None:
         seq = [compute_reconnect_delay(i) for i in range(1, 9)]
         self.assertEqual(seq, [1, 2, 4, 8, 16, 32, 60, 60])
+
+    def test_strip_pyinstaller_env_removes_mei_from_child_path(self) -> None:
+        base = {
+            "PATH": r"C:\Users\Demo\AppData\Local\Temp\_MEI000082102;C:\Windows\System32;C:\Tools\_MEI999999\bin",
+            "TCL_LIBRARY": r"C:\Users\Demo\AppData\Local\Temp\_MEI000082102\tcl",
+            "TK_LIBRARY": r"C:\Users\Demo\AppData\Local\Temp\_MEI000082102\tk",
+            "_MEIPASS2": r"C:\Users\Demo\AppData\Local\Temp\_MEI000082102",
+        }
+        cleaned = strip_pyinstaller_env(base, meipass=r"C:\Users\Demo\AppData\Local\Temp\_MEI000082102")
+        self.assertEqual(cleaned["PATH"], r"C:\Windows\System32")
+        self.assertNotIn("TCL_LIBRARY", cleaned)
+        self.assertNotIn("TK_LIBRARY", cleaned)
+        self.assertNotIn("_MEIPASS2", cleaned)
+
+        isolated = build_isolated_env(base, "http://127.0.0.1:17890")
+        self.assertNotIn("_MEI000082102", isolated["PATH"])
+        self.assertEqual(isolated["HTTP_PROXY"], "http://127.0.0.1:17890")
 
 
 if __name__ == "__main__":
