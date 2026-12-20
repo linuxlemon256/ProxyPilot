@@ -1,12 +1,17 @@
 import json
 import socket
 import socketserver
+import sys
 import threading
 import unittest
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock, call, patch
+
+_SRC = str(Path(__file__).resolve().parent.parent / "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
 
 from credential_store import is_protected_secret, protect_secret, unprotect_secret
 from exit_guard import (

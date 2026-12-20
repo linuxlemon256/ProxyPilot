@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -11,11 +12,21 @@ import tempfile
 import urllib.error
 import urllib.request
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 MIHOMO_RELEASES_API = "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
-USER_AGENT = "ProxyPilot-MihomoDownloader/1.0"
+USER_AGENT = "ProxyPilot-MihomoDownloader/1.1"
+
+
+@dataclass(frozen=True)
+class MihomoReleaseAsset:
+    tag: str
+    name: str
+    download_url: str
+    size: int
+    sha256: str = ""
 
 
 def detect_windows_arch() -> str:
@@ -59,16 +70,61 @@ def build_download_url(raw_url: str, mirror_prefix: str = "") -> str:
     return f"{prefix}{url}"
 
 
-def select_windows_mihomo_asset(assets: list[dict], arch: str = "amd64") -> tuple[str, str, int]:
-    """Select the best Windows .zip release asset for the given CPU architecture."""
+def parse_sha256_digest(raw_digest: str) -> str:
+    """Extract normalized 64-char lowercase hex SHA-256 from GitHub asset digest field."""
+    text = (raw_digest or "").strip().lower()
+    if text.startswith("sha256:"):
+        text = text[7:].strip()
+    if len(text) == 64 and all(ch in "0123456789abcdef" for ch in text):
+        return text
+    return ""
+
+
+def compute_file_sha256(file_path: Path) -> str:
+    digest = hashlib.sha256()
+    with file_path.open("rb") as handle:
+        while True:
+            chunk = handle.read(256 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_downloaded_archive(
+    archive_path: Path,
+    *,
+    expected_size: int = 0,
+    expected_sha256: str = "",
+    require_sha256: bool = False,
+) -> str:
+    """Verify byte size and SHA-256 digest of a downloaded archive before extraction."""
+    actual_size = archive_path.stat().st_size
+    if expected_size > 0 and actual_size != expected_size:
+        raise ValueError(
+            f"Downloaded file size mismatch (expected {expected_size} bytes, got {actual_size} bytes)."
+        )
+    actual_sha256 = compute_file_sha256(archive_path)
+    normalized_expected = parse_sha256_digest(expected_sha256)
+    if require_sha256 and not normalized_expected:
+        raise ValueError(
+            "Refusing to install from a third-party mirror without an official SHA-256 digest."
+        )
+    if normalized_expected and actual_sha256 != normalized_expected:
+        raise ValueError(
+            f"SHA-256 integrity check failed! Expected {normalized_expected}, got {actual_sha256}."
+        )
+    return actual_sha256
+
+
+def _select_windows_mihomo_asset_item(assets: list[dict], arch: str = "amd64") -> dict:
     arch_l = (arch or "amd64").lower()
-    candidates: list[tuple[int, str, str, int]] = []
+    candidates: list[tuple[int, str, dict]] = []
     for item in assets:
         if not isinstance(item, dict):
             continue
         name = str(item.get("name", "")).strip()
         url = str(item.get("browser_download_url", "")).strip()
-        size = int(item.get("size") or 0)
         low = name.lower()
         if not name or not url or not low.endswith(".zip"):
             continue
@@ -84,13 +140,22 @@ def select_windows_mihomo_asset(assets: list[dict], arch: str = "amd64") -> tupl
             priority = 40
         else:
             priority = 15
-        candidates.append((priority, name, url, size))
+        candidates.append((priority, name, item))
 
     if not candidates:
         raise ValueError(f"No Windows ({arch_l}) .zip asset found in Mihomo release.")
     candidates.sort(key=lambda row: (row[0], row[1]))
-    _, best_name, best_url, best_size = candidates[0]
-    return best_name, best_url, best_size
+    return candidates[0][2]
+
+
+def select_windows_mihomo_asset(assets: list[dict], arch: str = "amd64") -> tuple[str, str, int]:
+    """Select the best Windows .zip release asset for the given CPU architecture."""
+    chosen = _select_windows_mihomo_asset_item(assets, arch=arch)
+    return (
+        str(chosen.get("name", "")).strip(),
+        str(chosen.get("browser_download_url", "")).strip(),
+        int(chosen.get("size") or 0),
+    )
 
 
 def extract_mihomo_exe_from_zip(zip_path: Path, target_path: Path) -> Path:
@@ -117,6 +182,9 @@ def extract_mihomo_exe_from_zip(zip_path: Path, target_path: Path) -> Path:
                 shutil.copyfileobj(src, dst, length=256 * 1024)
             if tmp_path.stat().st_size < 1024:
                 raise ValueError("Extracted binary is unexpectedly small.")
+            with tmp_path.open("rb") as verify_handle:
+                if verify_handle.read(2) != b"MZ":
+                    raise ValueError("Extracted file is not a valid Windows PE executable.")
             os.replace(tmp_path, target_path)
         except BaseException:
             tmp_path.unlink(missing_ok=True)
@@ -132,13 +200,13 @@ def _build_opener(proxy_url: str = "") -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(*handlers)
 
 
-def fetch_latest_mihomo_release(
+def fetch_latest_mihomo_release_asset(
     *,
     arch: str | None = None,
     proxy_url: str = "",
     timeout: float = 20.0,
-) -> tuple[str, str, str, int]:
-    """Return (tag_name, asset_name, download_url, size_bytes) for latest Mihomo release."""
+) -> MihomoReleaseAsset:
+    """Fetch official latest Mihomo Windows release asset metadata including SHA-256 digest."""
     opener = _build_opener(proxy_url)
     req = urllib.request.Request(
         MIHOMO_RELEASES_API,
@@ -151,8 +219,25 @@ def fetch_latest_mihomo_release(
         payload = json.loads(resp.read().decode("utf-8", errors="replace"))
     tag = str(payload.get("tag_name", "")).strip() or "latest"
     assets = payload.get("assets") or []
-    asset_name, download_url, size = select_windows_mihomo_asset(assets, arch=arch or detect_windows_arch())
-    return tag, asset_name, download_url, size
+    chosen = _select_windows_mihomo_asset_item(assets, arch=arch or detect_windows_arch())
+    return MihomoReleaseAsset(
+        tag=tag,
+        name=str(chosen.get("name", "")).strip(),
+        download_url=str(chosen.get("browser_download_url", "")).strip(),
+        size=int(chosen.get("size") or 0),
+        sha256=parse_sha256_digest(str(chosen.get("digest", ""))),
+    )
+
+
+def fetch_latest_mihomo_release(
+    *,
+    arch: str | None = None,
+    proxy_url: str = "",
+    timeout: float = 20.0,
+) -> tuple[str, str, str, int]:
+    """Return (tag_name, asset_name, download_url, size_bytes) for latest Mihomo release."""
+    asset = fetch_latest_mihomo_release_asset(arch=arch, proxy_url=proxy_url, timeout=timeout)
+    return asset.tag, asset.name, asset.download_url, asset.size
 
 
 def download_mihomo_core(
@@ -165,13 +250,13 @@ def download_mihomo_core(
     progress_callback: Callable[[str, int, int], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[Path, str]:
-    """Download and install the latest Mihomo Windows binary to target_path.
+    """Download, verify SHA-256 + size, and install the latest Mihomo Windows binary.
 
     Returns (installed_path, release_tag).
     """
     if progress_callback:
         progress_callback("fetching", 0, 0)
-    tag, asset_name, raw_url, expected_size = fetch_latest_mihomo_release(
+    asset = fetch_latest_mihomo_release_asset(
         arch=arch,
         proxy_url=proxy_url,
         timeout=min(timeout, 20.0),
@@ -179,7 +264,13 @@ def download_mihomo_core(
     if cancel_check and cancel_check():
         raise InterruptedError("Download cancelled.")
 
-    final_url = build_download_url(raw_url, mirror_prefix=mirror_prefix)
+    using_mirror = bool(mirror_prefix.strip())
+    if using_mirror and not asset.sha256:
+        raise ValueError(
+            "Official GitHub Release API did not provide a SHA-256 digest; refusing unverified mirror download."
+        )
+
+    final_url = build_download_url(asset.download_url, mirror_prefix=mirror_prefix)
     opener = _build_opener(proxy_url)
     req = urllib.request.Request(final_url, headers={"User-Agent": USER_AGENT})
 
@@ -190,10 +281,10 @@ def download_mihomo_core(
     try:
         with opener.open(req, timeout=timeout) as resp, tmp_zip.open("wb") as out:
             header_len = resp.headers.get("Content-Length")
-            total = int(header_len) if header_len and header_len.isdigit() else expected_size
+            total = int(header_len) if header_len and header_len.isdigit() else asset.size
             downloaded = 0
             if progress_callback:
-                progress_callback(f"downloading:{asset_name}", 0, total)
+                progress_callback(f"downloading:{asset.name}", 0, total)
             while True:
                 if cancel_check and cancel_check():
                     raise InterruptedError("Download cancelled.")
@@ -203,13 +294,19 @@ def download_mihomo_core(
                 out.write(chunk)
                 downloaded += len(chunk)
                 if progress_callback:
-                    progress_callback(f"downloading:{asset_name}", downloaded, total)
+                    progress_callback(f"downloading:{asset.name}", downloaded, total)
 
         if progress_callback:
             progress_callback("extracting", 1, 1)
+        verify_downloaded_archive(
+            tmp_zip,
+            expected_size=asset.size,
+            expected_sha256=asset.sha256,
+            require_sha256=using_mirror,
+        )
         installed = extract_mihomo_exe_from_zip(tmp_zip, target_path)
         if progress_callback:
-            progress_callback(f"done:{tag}", 1, 1)
-        return installed, tag
+            progress_callback(f"done:{asset.tag}", 1, 1)
+        return installed, asset.tag
     finally:
         tmp_zip.unlink(missing_ok=True)

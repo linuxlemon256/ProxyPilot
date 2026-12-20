@@ -13,6 +13,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -46,6 +47,7 @@ from exit_guard import (
 )
 from i18n import LANGUAGES, detect_system_language, normalize_language, translate
 from mihomo_downloader import default_mihomo_install_path, download_mihomo_core
+from process_guard import register_managed_process
 from tray_helper import SingleInstanceGuard, SystemTrayController
 from proxy_protocols import (
     BRIDGE_PROTOCOL_TYPES,
@@ -735,6 +737,78 @@ def _open_rotating_log(path: Path, max_bytes: int = 5 * 1024 * 1024):
     return open(path, mode, encoding="utf-8")
 
 
+def compute_reconnect_delay(attempt: int, *, base: int = 1, cap: int = 60) -> int:
+    """Compute exponential backoff delay in seconds (1, 2, 4, 8, 16, 32, 60...)."""
+    n = max(1, int(attempt))
+    return min(int(cap), int(base) * (2 ** (n - 1)))
+
+
+def load_json_settings_safe(config_file: Path) -> tuple[dict, str | None]:
+    """Load JSON settings safely; quarantine corrupt files and recover from .bak if valid."""
+    if not config_file.exists():
+        return {"profiles": {}}, None
+    try:
+        data = json.loads(config_file.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            data.setdefault("profiles", {})
+            return data, None
+        raise json.JSONDecodeError("Settings root must be a JSON object", "", 0)
+    except (OSError, json.JSONDecodeError) as exc:
+        ts = time.strftime("%Y%m%d-%H%M%S")
+        quarantine = config_file.with_name(f"{config_file.name}.corrupt-{ts}")
+        try:
+            os.replace(config_file, quarantine)
+        except OSError:
+            quarantine = config_file
+
+        bak_file = config_file.with_name(f"{config_file.name}.bak")
+        if bak_file.is_file():
+            try:
+                bak_data = json.loads(bak_file.read_text(encoding="utf-8"))
+                if isinstance(bak_data, dict):
+                    bak_data.setdefault("profiles", {})
+                    return (
+                        bak_data,
+                        f"Config file was corrupted ({exc}) and quarantined to {quarantine.name}. "
+                        f"Recovered settings from {bak_file.name}.",
+                    )
+            except (OSError, json.JSONDecodeError):
+                pass
+        return (
+            {"profiles": {}},
+            f"Config file was corrupted ({exc}) and quarantined to {quarantine.name}. "
+            f"Started with an empty profile list so your original file is preserved.",
+        )
+
+
+def save_json_settings_atomic(config_file: Path, data: dict) -> None:
+    """Atomically write settings JSON via temp file + fsync + os.replace, keeping a .bak copy."""
+    config_file.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
+
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{config_file.name}.",
+        suffix=".tmp",
+        dir=str(config_file.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if config_file.is_file() and config_file.stat().st_size > 0:
+            bak_file = config_file.with_name(f"{config_file.name}.bak")
+            try:
+                shutil.copy2(config_file, bak_file)
+            except OSError:
+                pass
+        os.replace(tmp_path, config_file)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 class ProxyPilot(tk.Tk):
     def __init__(
         self,
@@ -749,6 +823,7 @@ class ProxyPilot(tk.Tk):
         self.minsize(920, 680)
 
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        self._config_load_warning: str | None = None
         self.settings = self._load_settings()
         self.settings.setdefault("profiles", {})
         self.theme_mode = "dark" if str(self.settings.get("theme", "light")).lower() == "dark" else "light"
@@ -774,6 +849,12 @@ class ProxyPilot(tk.Tk):
         self.tunnel_events = queue.Queue()
         self.test_events = queue.Queue()
         self.tunnel_status = "disconnected"
+        self._connect_generation = 0
+        self._connect_in_progress = False
+        self._manual_disconnect = False
+        self._last_connect_params: dict | None = None
+        self._reconnect_attempt = 0
+        self._reconnect_after_id: str | None = None
         self.profile_names = sorted(self.settings["profiles"])
         saved_last = str(self.settings.get("last_profile", "")).strip()
         initial_profile = (
@@ -931,11 +1012,15 @@ class ProxyPilot(tk.Tk):
         self._build_ui()
         self._apply_win11_titlebar()
         self._queue_firewall_guard()
+        self._cleanup_stale_firewall_on_startup()
         self._start_tray()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(500, self._poll_tunnel)
         if PROXY_BACKUP_FILE.exists():
             self.status_var.set(self.t("backup_exists"))
+        if self._config_load_warning:
+            warn_msg = self._config_load_warning
+            self.after(200, lambda m=warn_msg: messagebox.showwarning(APP_NAME, m))
         if start_minimized:
             self.after(50, lambda: self._minimize_to_tray(show_balloon=False))
 
@@ -1207,10 +1292,9 @@ class ProxyPilot(tk.Tk):
         return translate(self.language, key, **params)
 
     def _load_settings(self) -> dict:
-        try:
-            return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return {"profiles": {}}
+        data, warning = load_json_settings_safe(CONFIG_FILE)
+        self._config_load_warning = warning
+        return data
 
     def _save_settings(self) -> None:
         self.settings.setdefault("profiles", {})
@@ -1221,11 +1305,7 @@ class ProxyPilot(tk.Tk):
         self.settings["close_to_tray"] = bool(self.close_to_tray_var.get())
         self.settings["theme"] = self.theme_mode
         self.settings["websites"] = list(self.websites)
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        CONFIG_FILE.write_text(
-            json.dumps(self.settings, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        save_json_settings_atomic(CONFIG_FILE, self.settings)
 
     def _conn_type_label(self, ctype: str) -> str:
         return self.t(f"conn_{normalize_connection_type(ctype)}")
@@ -3899,6 +3979,25 @@ class ProxyPilot(tk.Tk):
         except OSError:
             return []
 
+    def _cleanup_stale_firewall_on_startup(self) -> None:
+        if not is_windows_admin():
+            return
+
+        def _worker() -> None:
+            try:
+                if self._tunnel_is_running():
+                    return
+                status = get_windows_firewall_nic_lock_status()
+                if status.enabled:
+                    ok, _detail = remove_windows_firewall_nic_lock()
+                    if ok:
+                        self._firewall_applied = None
+                        self._firewall_badge = ("fw_off", {})
+            except Exception:
+                pass
+
+        self._firewall_worker.submit(_worker)
+
     def _start_managed_session(
         self,
         *,
@@ -3916,6 +4015,8 @@ class ProxyPilot(tk.Tk):
         outbound_interface: str = "",
         event_queue: queue.Queue,
         interactive: bool = True,
+        core_path: str = "",
+        current_profile_name: str = "",
     ) -> ManagedSession | None:
         clean_iface = str(outbound_interface or "").strip()
         bound_ip = self._resolve_interface_ip(clean_iface) if clean_iface else ""
@@ -3995,6 +4096,7 @@ class ProxyPilot(tk.Tk):
                     stderr=subprocess.STDOUT,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
+                register_managed_process(proc)
             except OSError as exc:
                 log_handle.close()
                 raise ValueError(self.t("msg_ssh_start_failed", error=exc)) from exc
@@ -4056,9 +4158,12 @@ class ProxyPilot(tk.Tk):
             raise ValueError(self.t("msg_need_username", type=ctype.upper()))
 
         core = (
-            self._choose_mihomo_core()
-            if interactive
-            else find_mihomo_core(str(self.settings.get("mihomo_core", "")))
+            core_path
+            or (
+                self._choose_mihomo_core()
+                if interactive
+                else find_mihomo_core(str(self.settings.get("mihomo_core", "")))
+            )
         )
         if not core:
             raise ValueError(self.t("msg_mihomo_missing"))
@@ -4073,7 +4178,10 @@ class ProxyPilot(tk.Tk):
         proxy_groups: list[dict] = []
         chain_entry_proxy: str | None = None
         effective_server_host = n["server"]
-        cur_name = self.current_profile.get().strip() if profile_name == "__main__" else profile_name
+        cur_name = (
+            current_profile_name
+            or (self.current_profile.get().strip() if profile_name == "__main__" else profile_name)
+        )
         if clean_entry or clean_relays:
             entry_dict = (
                 self._resolve_single_profile_proxy(
@@ -4157,6 +4265,7 @@ class ProxyPilot(tk.Tk):
                 stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            register_managed_process(proc)
         except OSError as exc:
             log_handle.close()
             raise ValueError(self.t("msg_tun_start_failed", error=exc)) from exc
@@ -4174,10 +4283,87 @@ class ProxyPilot(tk.Tk):
             event_queue=event_queue,
         )
 
+    def _cancel_reconnect(self) -> None:
+        after_id = self.__dict__.get("_reconnect_after_id")
+        if after_id is not None:
+            try:
+                self.after_cancel(after_id)
+            except (tk.TclError, AttributeError):
+                pass
+            self._reconnect_after_id = None
+        self._reconnect_attempt = 0
+
+    def _schedule_auto_reconnect(self, reason: str = "") -> None:
+        if self._manual_disconnect or not self._last_connect_params:
+            return
+        if self._reconnect_after_id is not None:
+            return
+        self._reconnect_attempt += 1
+        delay = compute_reconnect_delay(self._reconnect_attempt)
+        prefix = f"{reason} | " if reason else ""
+        self.status_var.set(f"{prefix}Reconnecting in {delay}s (attempt #{self._reconnect_attempt})…")
+        if self._reconnect_attempt == 1 and self.tray is not None:
+            try:
+                self.tray.show_balloon(
+                    APP_NAME,
+                    f"Tunnel disconnected. Auto-reconnecting in {delay}s (Fail-Closed active).",
+                )
+            except Exception:
+                pass
+        self._reconnect_after_id = self.after(delay * 1000, self._attempt_auto_reconnect)
+
+    def _attempt_auto_reconnect(self) -> None:
+        self._reconnect_after_id = None
+        if self._manual_disconnect or self._tunnel_is_running() or self._connect_in_progress:
+            return
+        params = self._last_connect_params
+        if not params:
+            return
+        self._begin_async_session_start(dict(params), is_auto_reconnect=True)
+
+    def _begin_async_session_start(self, params: dict, *, is_auto_reconnect: bool = False) -> None:
+        self._connect_generation += 1
+        gen = self._connect_generation
+        self._connect_in_progress = True
+        ctype = params["ctype"]
+        auth_mode = params["auth_mode"]
+        self._set_tunnel_status("authenticating" if (ctype == "ssh" and auth_mode == "password") else "connecting")
+        if is_auto_reconnect:
+            self.status_var.set(f"Auto-reconnecting {ctype.upper()} (attempt #{self._reconnect_attempt})…")
+        else:
+            self.status_var.set(self.t("msg_core_started", type=ctype.upper(), port=params["local_port"]))
+
+        def _worker() -> None:
+            try:
+                session = self._start_managed_session(
+                    profile_name="__main__",
+                    ctype=params["ctype"],
+                    local_port=params["local_port"],
+                    ssh_vars=params["ssh_vars"],
+                    auth_mode=params["auth_mode"],
+                    ssh_password=params["ssh_password"],
+                    node=params["node"],
+                    chain_entry=params["chain_entry"],
+                    chain_relays=params["chain_relays"],
+                    relay_strategy=params["relay_strategy"],
+                    outbound_interface=params["outbound_interface"],
+                    event_queue=self.tunnel_events,
+                    interactive=False,
+                    core_path=params.get("core_path", ""),
+                    current_profile_name=params.get("current_profile_name", ""),
+                )
+                self.tunnel_events.put(("session_started", gen, session, params, is_auto_reconnect))
+            except Exception as exc:
+                self.tunnel_events.put(("session_start_failed", gen, str(exc), is_auto_reconnect))
+
+        threading.Thread(target=_worker, daemon=True, name="tunnel-starter").start()
+
     def _start_tunnel(self) -> None:
-        if self._tunnel_is_running():
+        if self._tunnel_is_running() or self._connect_in_progress:
             self.status_var.set(self.t("msg_tunnel_running"))
             return
+        self._cancel_reconnect()
+        self._manual_disconnect = False
         try:
             local_port = validate_port(
                 self.vars["local_proxy_port"].get(),
@@ -4222,60 +4408,38 @@ class ProxyPilot(tk.Tk):
                 self.settings["profiles"][cur_name]["save_ssh_password"] = True
                 self._save_settings()
 
-        try:
-            ssh_vars = {k: v.get().strip() for k, v in self.vars.items()}
-            node = self._collect_node_from_vars() if ctype != "ssh" else None
-            session = self._start_managed_session(
-                profile_name="__main__",
-                ctype=ctype,
-                local_port=local_port,
-                ssh_vars=ssh_vars,
-                auth_mode=auth_mode,
-                ssh_password=ssh_password,
-                node=node,
-                chain_entry=self.chain_entry_var.get().strip() if ctype != "ssh" else "",
-                chain_relays=list(self.chain_relays) if ctype != "ssh" else [],
-                relay_strategy=self.chain_relay_strategy_var.get().strip() or "fallback",
-                outbound_interface=self.outbound_interface_var.get().strip(),
-                event_queue=self.tunnel_events,
-                interactive=True,
-            )
-        except ValueError as exc:
-            messagebox.showerror(APP_NAME, str(exc))
-            return
+        ssh_vars = {k: v.get().strip() for k, v in self.vars.items()}
+        node = self._collect_node_from_vars() if ctype != "ssh" else None
+        chain_entry = self.chain_entry_var.get().strip() if ctype != "ssh" else ""
+        chain_relays = list(self.chain_relays) if ctype != "ssh" else []
+        needs_mihomo = (
+            ctype in MIHOMO_PROTOCOL_TYPES
+            or (ctype in BRIDGE_PROTOCOL_TYPES and (bool(chain_entry) or bool(chain_relays)))
+        )
+        core_path = ""
+        if needs_mihomo:
+            resolved_core = self._choose_mihomo_core()
+            if not resolved_core:
+                messagebox.showwarning(APP_NAME, self.t("msg_mihomo_missing"))
+                return
+            core_path = resolved_core
 
-        self.main_session = session
-        self.active_local_port = local_port
-        self.last_exit_info = None
-        self.exit_status_var.set(self.t("exit_unknown"))
-        self.google_status_var.set(self.t("google_unknown"))
-
-        if ctype == "ssh" and auth_mode == "password":
-            self._set_tunnel_status("authenticating")
-            self.status_var.set(self.t("msg_password_connecting"))
-        elif session is not None and session.is_mihomo_core:
-            self._set_tunnel_status("connecting")
-            self.status_var.set(self.t("msg_core_started", type=ctype.upper(), port=local_port))
-            self.after(300, self._check_tunnel_startup)
-        elif ctype in BRIDGE_PROTOCOL_TYPES:
-            self._set_tunnel_status("connecting")
-            self.status_var.set(self.t("msg_core_started", type=ctype.upper(), port=local_port))
-        elif ctype in MIHOMO_PROTOCOL_TYPES:
-            self._set_tunnel_status("connecting")
-            self.status_var.set(self.t("msg_core_started", type=ctype.upper(), port=local_port))
-            self.after(300, self._check_tunnel_startup)
-        else:
-            self._set_tunnel_status("connecting")
-            self.status_var.set(
-                self.t(
-                    "msg_tunnel_started",
-                    local_port=local_port,
-                    remote_host=ssh_vars["remote_proxy_host"],
-                    remote_port=ssh_vars["remote_proxy_port"],
-                    host=ssh_vars["ssh_host"],
-                )
-            )
-            self.after(800, self._check_tunnel_startup)
+        params = {
+            "ctype": ctype,
+            "local_port": local_port,
+            "ssh_vars": ssh_vars,
+            "auth_mode": auth_mode,
+            "ssh_password": ssh_password,
+            "node": node,
+            "chain_entry": chain_entry,
+            "chain_relays": chain_relays,
+            "relay_strategy": self.chain_relay_strategy_var.get().strip() or "fallback",
+            "outbound_interface": self.outbound_interface_var.get().strip(),
+            "core_path": core_path,
+            "current_profile_name": self.current_profile.get().strip(),
+        }
+        self._last_connect_params = dict(params)
+        self._begin_async_session_start(params, is_auto_reconnect=False)
 
     def _check_tunnel_startup(self) -> None:
         session = self.main_session
@@ -4297,7 +4461,10 @@ class ProxyPilot(tk.Tk):
             session.stop()
             self.main_session = None
             self.active_local_port = None
+            if self._reconnect_attempt > 0 and not self._manual_disconnect and self._last_connect_params:
+                self._schedule_auto_reconnect(self.status_var.get())
         elif self.active_local_port and self._is_local_port_open(self.active_local_port):
+            self._reconnect_attempt = 0
             self._set_tunnel_status("connected")
         else:
             self.after(500, self._check_tunnel_startup)
@@ -4317,6 +4484,10 @@ class ProxyPilot(tk.Tk):
         )
 
     def _stop_tunnel(self) -> None:
+        self._manual_disconnect = True
+        self._connect_generation = self.__dict__.get("_connect_generation", 0) + 1
+        self._connect_in_progress = False
+        self._cancel_reconnect()
         if self._system_proxy_is_enabled() or self._tun_is_running():
             if not messagebox.askyesno(APP_NAME, self.t("msg_restore_before_disconnect")):
                 return
@@ -4338,7 +4509,61 @@ class ProxyPilot(tk.Tk):
             except queue.Empty:
                 break
             kind = event[0]
-            if kind == "ready":
+            if kind == "session_started":
+                _, gen, session, params, _is_auto = event
+                if gen != self._connect_generation or self._manual_disconnect:
+                    if session is not None:
+                        session.stop()
+                    continue
+                self._connect_in_progress = False
+                self.main_session = session
+                self.active_local_port = params["local_port"]
+                self.last_exit_info = None
+                self.exit_status_var.set(self.t("exit_unknown"))
+                self.google_status_var.set(self.t("google_unknown"))
+                ctype = params["ctype"]
+                auth_mode = params["auth_mode"]
+                local_port = params["local_port"]
+                ssh_vars = params["ssh_vars"]
+                if ctype == "ssh" and auth_mode == "password":
+                    self._set_tunnel_status("authenticating")
+                    self.status_var.set(self.t("msg_password_connecting"))
+                elif session is not None and session.is_mihomo_core:
+                    self._set_tunnel_status("connecting")
+                    self.status_var.set(self.t("msg_core_started", type=ctype.upper(), port=local_port))
+                    self.after(300, self._check_tunnel_startup)
+                elif ctype in BRIDGE_PROTOCOL_TYPES:
+                    self._set_tunnel_status("connecting")
+                    self.status_var.set(self.t("msg_core_started", type=ctype.upper(), port=local_port))
+                elif ctype in MIHOMO_PROTOCOL_TYPES:
+                    self._set_tunnel_status("connecting")
+                    self.status_var.set(self.t("msg_core_started", type=ctype.upper(), port=local_port))
+                    self.after(300, self._check_tunnel_startup)
+                else:
+                    self._set_tunnel_status("connecting")
+                    self.status_var.set(
+                        self.t(
+                            "msg_tunnel_started",
+                            local_port=local_port,
+                            remote_host=ssh_vars["remote_proxy_host"],
+                            remote_port=ssh_vars["remote_proxy_port"],
+                            host=ssh_vars["ssh_host"],
+                        )
+                    )
+                    self.after(800, self._check_tunnel_startup)
+            elif kind == "session_start_failed":
+                _, gen, err_text, is_auto = event
+                if gen != self._connect_generation:
+                    continue
+                self._connect_in_progress = False
+                self._set_tunnel_status("failed")
+                if is_auto and not self._manual_disconnect:
+                    self._schedule_auto_reconnect(err_text)
+                else:
+                    self.status_var.set(err_text)
+                    messagebox.showerror(APP_NAME, err_text)
+            elif kind == "ready":
+                self._reconnect_attempt = 0
                 self._set_tunnel_status("connected")
                 self.status_var.set(
                     self.t("msg_password_ready", port=self.active_local_port or "")
@@ -4347,11 +4572,14 @@ class ProxyPilot(tk.Tk):
                 _, key, params = event
                 self._stop_tun()
                 self._set_tunnel_status("failed")
-                self.status_var.set(self.t(key, **(params or {})))
+                err_msg = self.t(key, **(params or {}))
+                self.status_var.set(err_msg)
                 if self.main_session is not None:
                     self.main_session.stop()
                     self.main_session = None
                 self.active_local_port = None
+                if not self._manual_disconnect and self._last_connect_params:
+                    self._schedule_auto_reconnect(err_msg)
         while True:
             try:
                 kind_or_text = self.test_events.get_nowait()
@@ -4387,8 +4615,11 @@ class ProxyPilot(tk.Tk):
                 self.main_session = None
                 self._stop_tun()
                 self._set_tunnel_status("disconnected")
-                self.status_var.set(self.t(key, type=ctype, code=code, log=log_file))
+                reason = self.t(key, type=ctype, code=code, log=log_file)
+                self.status_var.set(reason)
                 self.active_local_port = None
+                if not self._manual_disconnect and self._last_connect_params:
+                    self._schedule_auto_reconnect(reason)
 
         self._poll_firewall_guard()
         self.after(700, self._poll_tunnel)
@@ -5033,6 +5264,7 @@ class ProxyPilot(tk.Tk):
                 stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            register_managed_process(self.mihomo)
             time.sleep(0.8)
             if self.mihomo.poll() is not None:
                 raise OSError(self.t("msg_tun_start_exited", log=TUN_LOG_FILE))
@@ -5282,8 +5514,11 @@ class ProxyPilot(tk.Tk):
                 return False
             if self._is_local_port_open(port):
                 return True
-            self.update_idletasks()
-            time.sleep(0.15)
+            try:
+                self.update()
+            except tk.TclError:
+                return False
+            time.sleep(0.08)
         return self._is_local_port_open(port)
 
     def _resolve_proxy_and_expectations(self, app: dict) -> tuple[str, str, str]:
@@ -6115,6 +6350,7 @@ def _start_headless_session_for_profile(
             stderr=subprocess.STDOUT,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+        register_managed_process(proc)
         return ManagedSession(
             profile_name=profile_name,
             connection_type="ssh",
@@ -6183,6 +6419,7 @@ def _start_headless_session_for_profile(
         stderr=subprocess.STDOUT,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
+    register_managed_process(proc)
     return ManagedSession(
         profile_name=profile_name,
         connection_type=ctype,
