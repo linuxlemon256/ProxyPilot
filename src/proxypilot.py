@@ -6263,6 +6263,19 @@ def _spawn_app_process(
         popen_kwargs["stdin"] = subprocess.DEVNULL
         popen_kwargs["stdout"] = subprocess.DEVNULL
         popen_kwargs["stderr"] = subprocess.DEVNULL
+    if is_codex_app_path(path):
+        # Activate the registered MSIX package while keeping argv, cwd, the
+        # isolated environment and the real child handle on the same Popen.
+        local = os.environ.get("LOCALAPPDATA")
+        if not local:
+            raise OSError("LOCALAPPDATA is missing. Cannot locate the ChatGPT app execution alias.")
+        alias = (Path(local) / "Microsoft" / "WindowsApps"
+                 / "OpenAI.Codex_2p2nqsd0c76g0" / "chatgpt-desktop.exe")
+        if not alias.is_file():
+            raise FileNotFoundError(
+                f"Enable the ChatGPT app execution alias in Windows Settings: {alias}"
+            )
+        popen_kwargs["executable"] = str(alias)
     return subprocess.Popen(command, **popen_kwargs)
 
 

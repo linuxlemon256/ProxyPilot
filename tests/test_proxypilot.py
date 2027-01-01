@@ -148,6 +148,45 @@ class TestUrlTests(unittest.TestCase):
                 self.assertFalse(is_valid_http_url(value))
 
 
+class PackagedLaunchTests(unittest.TestCase):
+    path = r"C:\Program Files\WindowsApps\OpenAI.Codex_1_x64__2p2nqsd0c76g0\app\ChatGPT.exe"
+    proxy = "http://127.0.0.1:17890"
+
+    def launch(self, path):
+        from proxypilot import _spawn_app_process
+        return _spawn_app_process(path=path, raw_args="--example", proxy_url=self.proxy,
+                                  chromium_isolation=True, strict_mode=True)
+
+    @patch("subprocess.Popen")
+    @patch.object(Path, "is_file", return_value=True)
+    def test_package_preserves_isolation(self, exists, spawn):
+        with patch.dict(os.environ, {"LOCALAPPDATA": r"C:\Local", "ALL_PROXY": "stale"}):
+            self.assertIs(self.launch(self.path), spawn.return_value)
+        args, kwargs = spawn.call_args
+        self.assertEqual(kwargs["executable"],
+                         r"C:\Local\Microsoft\WindowsApps\OpenAI.Codex_2p2nqsd0c76g0\chatgpt-desktop.exe")
+        self.assertEqual(args[0][0], self.path)
+        self.assertIn("--example", args[0])
+        self.assertIn("--proxy-server=" + self.proxy, args[0])
+        self.assertIn("--disable-quic", args[0])
+        self.assertIn("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", args[0])
+        self.assertTrue(any(a.startswith("--host-resolver-rules=MAP * ~NOTFOUND") for a in args[0]))
+        env = kwargs["env"]
+        for key in ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY"):
+            self.assertEqual(env[key], self.proxy)
+        self.assertEqual(env["NO_PROXY"], "localhost,127.0.0.1,::1")
+        self.assertNotIn("ALL_PROXY", env)
+
+    @patch("subprocess.Popen")
+    @patch.object(Path, "is_file", return_value=False)
+    def test_missing_alias_does_not_retry_unprotected(self, exists, spawn):
+        with self.assertRaises(FileNotFoundError):
+            self.launch(self.path)
+        spawn.assert_not_called()
+        self.launch(r"C:\Tools\ChatGPT.exe")
+        self.assertNotIn("executable", spawn.call_args.kwargs)
+
+
 class LaunchCommandTests(unittest.TestCase):
     def test_exe_runs_directly_from_its_folder(self):
         command, flags, cwd = build_launch_command(r"C:\Tools\App.exe", ["--x"])
