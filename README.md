@@ -83,7 +83,7 @@ flowchart LR
 ### App Isolation & Native Windows 11 UX
 - **Per-App Profiles & Shortcuts**: Bind specific apps to dedicated profiles, apply Chromium/Electron anti-leak flags, manage a global shared domain list, and generate headless `--launch` desktop shortcuts.
 - **Native Win32 System Tray**: Pure `ctypes` tray icon with color-coded connection status, automatic Explorer-restart recovery, and single-instance wakeup.
-- **Modern Desktop Polish**: Light / Dark theme switching with Win11 immersive title bar (`DwmSetWindowAttribute`), DPAPI encrypted credentials, and 5 UI languages (`English`, `简体中文`, `日本語`, `한국어`, `Español`).
+- **Modern Desktop Polish**: Light / Dark theme switching with Win11 immersive title bar (`DwmSetWindowAttribute`), DPAPI encrypted credentials, **SHA-256 verified auto-update**, and 5 UI languages (`English`, `简体中文`, `日本語`, `한국어`, `Español`).
 
 ---
 
@@ -195,6 +195,8 @@ ProxyPilot/
 │   ├── credential_store.py      # Windows DPAPI encrypted credential storage
 │   ├── ssh_password_tunnel.py   # Paramiko SSH password tunnel with keepalive
 │   ├── mihomo_downloader.py     # Built-in one-click Mihomo Windows binary downloader
+│   ├── app_updater.py           # SHA-256 verified GitHub Releases auto-updater & self-swapper
+│   ├── process_guard.py         # Win32 Job Object child-process lifecycle guard
 │   └── i18n.py                  # Multi-language localization (en, zh_CN, ja, ko, es)
 ├── tests/
 │   ├── __init__.py              # Test bootstrap exposing src/ to unittest discovery

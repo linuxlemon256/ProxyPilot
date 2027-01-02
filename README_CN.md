@@ -83,7 +83,7 @@ flowchart LR
 ### 应用防泄漏与 Windows 11 原生体验
 - **应用专属绑定与快捷方式**：支持应用级节点配置绑定、Chromium/Electron 防泄漏启动参数、全局共享网站域名列表，以及 `--launch` 无窗口桌面隔离快捷方式。
 - **原生 Win32 系统托盘**：纯 `ctypes` 实现的系统托盘，支持连接状态色标、资源管理器重启自动重挂与单实例防重开唤醒。
-- **现代桌面体验**：一键切换浅色 / 深色主题（同步 Win11 沉浸式标题栏 `DwmSetWindowAttribute`），凭据采用本机 DPAPI 加密存储，内置 5 种界面语言（中 / 英 / 日 / 韩 / 西）。
+- **现代桌面体验**：一键切换浅色 / 深色主题（同步 Win11 沉浸式标题栏 `DwmSetWindowAttribute`），凭据采用本机 DPAPI 加密存储，支持 **SHA-256 校验自动更新**，内置 5 种界面语言（中 / 英 / 日 / 韩 / 西）。
 
 ---
 
@@ -195,6 +195,8 @@ ProxyPilot/
 │   ├── credential_store.py      # Windows DPAPI 本地加密凭据存储
 │   ├── ssh_password_tunnel.py   # Paramiko SSH 密码隧道与心跳保活
 │   ├── mihomo_downloader.py     # 内置一键下载 / 安装 Mihomo Windows 内核模块
+│   ├── app_updater.py           # 基于 GitHub Releases + SHA-256 校验的自动更新模块
+│   ├── process_guard.py         # Win32 Job Object 子进程防孤儿守卫
 │   └── i18n.py                  # 多语言国际化词典（en / zh_CN / ja / ko / es）
 ├── tests/
 │   ├── __init__.py              # 单元测试引导（自动将 src/ 加入模块搜索路径）

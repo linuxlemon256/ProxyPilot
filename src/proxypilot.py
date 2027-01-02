@@ -19,6 +19,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 import winreg
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +27,15 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
 
+from app_updater import (
+    APP_RELEASES_PAGE,
+    APP_VERSION,
+    AppReleaseInfo,
+    download_app_update,
+    fetch_latest_app_release,
+    is_newer_version,
+    launch_windows_self_update,
+)
 from credential_store import is_protected_secret, protect_secret, unprotect_secret
 from exit_guard import (
     ExitInfo,
@@ -818,7 +828,7 @@ class ProxyPilot(tk.Tk):
         start_minimized: bool = False,
     ) -> None:
         super().__init__()
-        self.title(APP_NAME)
+        self.title(f"{APP_NAME} v{APP_VERSION}")
         self.geometry("1040x800")
         self.minsize(920, 680)
 
@@ -841,6 +851,11 @@ class ProxyPilot(tk.Tk):
         self.close_to_tray_var = tk.BooleanVar(
             value=bool(self.settings.get("close_to_tray", True))
         )
+        self.auto_check_updates_var = tk.BooleanVar(
+            value=bool(self.settings.get("auto_check_updates", True))
+        )
+        self._available_update: AppReleaseInfo | None = None
+        self.update_btn: ttk.Button | None = None
         self.main_session: ManagedSession | None = None
         self.bound_sessions: dict[str, ManagedSession] = {}
         self.mihomo: subprocess.Popen | None = None
@@ -1021,6 +1036,8 @@ class ProxyPilot(tk.Tk):
         if self._config_load_warning:
             warn_msg = self._config_load_warning
             self.after(200, lambda m=warn_msg: messagebox.showwarning(APP_NAME, m))
+        if self.auto_check_updates_var.get():
+            self.after(3500, self._background_check_for_updates)
         if start_minimized:
             self.after(50, lambda: self._minimize_to_tray(show_balloon=False))
 
@@ -1303,6 +1320,7 @@ class ProxyPilot(tk.Tk):
         self.settings["pac_mode"] = self.proxy_mode_var.get() == "pac"
         self.settings["fail_closed"] = bool(self.fail_closed_var.get())
         self.settings["close_to_tray"] = bool(self.close_to_tray_var.get())
+        self.settings["auto_check_updates"] = bool(self.auto_check_updates_var.get())
         self.settings["theme"] = self.theme_mode
         self.settings["websites"] = list(self.websites)
         save_json_settings_atomic(CONFIG_FILE, self.settings)
@@ -1400,6 +1418,17 @@ class ProxyPilot(tk.Tk):
         ttk.Button(profile_row, text=self.t("mihomo_core_btn"), command=self._open_mihomo_core_dialog).pack(
             side="right", padx=(0, 6)
         )
+        update_label = (
+            f"⬆ {self._available_update.tag}"
+            if self._available_update is not None
+            else self.t("update_btn")
+        )
+        self.update_btn = ttk.Button(
+            profile_row,
+            text=update_label,
+            command=lambda: self._open_update_dialog(self._available_update),
+        )
+        self.update_btn.pack(side="right", padx=(0, 6))
         ttk.Checkbutton(
             profile_row,
             text=self.t("close_to_tray"),
@@ -4880,6 +4909,307 @@ class ProxyPilot(tk.Tk):
     @staticmethod
     def _is_admin() -> bool:
         return is_windows_admin()
+
+    def _background_check_for_updates(self) -> None:
+        if not self.auto_check_updates_var.get():
+            return
+        proxy_url = ""
+        if self._tunnel_is_running() and self.active_local_port:
+            proxy_url = f"http://127.0.0.1:{self.active_local_port}"
+
+        def _worker() -> None:
+            try:
+                info = fetch_latest_app_release(proxy_url=proxy_url, timeout=10.0)
+                if is_newer_version(info.tag, APP_VERSION):
+                    def _notify(rel: AppReleaseInfo = info) -> None:
+                        self._available_update = rel
+                        if self.update_btn is not None:
+                            try:
+                                self.update_btn.configure(text=f"⬆ {rel.tag}", style="Primary.TButton")
+                            except tk.TclError:
+                                pass
+                        msg = self.t("update_available", tag=rel.tag, current=APP_VERSION)
+                        self.status_var.set(msg)
+                        if self._hidden_to_tray and self.tray is not None:
+                            try:
+                                self.tray.show_balloon(APP_NAME, msg)
+                            except Exception:
+                                pass
+
+                    self.after(0, _notify)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True, name="update-check").start()
+
+    def _open_update_dialog(self, preloaded: AppReleaseInfo | None = None) -> None:
+        dlg = tk.Toplevel(self)
+        dlg.title(self.t("update_title"))
+        dlg.transient(self)
+        dlg.grab_set()
+        dlg.resizable(False, False)
+        dlg.configure(bg=self.cget("bg"))
+
+        cancel_flag = threading.Event()
+        busy = [False]
+        latest_release: list[AppReleaseInfo | None] = [preloaded]
+
+        container = ttk.Frame(dlg, padding=14)
+        container.pack(fill="both", expand=True)
+
+        latest_var = tk.StringVar(
+            value=preloaded.tag if preloaded is not None else "—"
+        )
+        mirror_var = tk.StringVar(value=str(self.settings.get("github_mirror", "")))
+        status_var = tk.StringVar(value="")
+
+        ttk.Label(container, text=self.t("update_current")).grid(row=0, column=0, sticky="w", pady=(0, 4))
+        ttk.Label(container, text=f"v{APP_VERSION}", style="Muted.TLabel").grid(
+            row=0, column=1, sticky="w", padx=(8, 0), pady=(0, 4)
+        )
+
+        ttk.Label(container, text=self.t("update_latest")).grid(row=1, column=0, sticky="w", pady=(0, 6))
+        ttk.Label(container, textvariable=latest_var, style="Muted.TLabel").grid(
+            row=1, column=1, sticky="w", padx=(8, 0), pady=(0, 6)
+        )
+
+        ttk.Label(container, text=self.t("mihomo_dl_mirror")).grid(row=2, column=0, sticky="w", pady=(0, 2))
+        ttk.Entry(container, textvariable=mirror_var, width=48).grid(
+            row=2, column=1, sticky="ew", padx=(8, 0), pady=(0, 2)
+        )
+        ttk.Label(container, text=self.t("mihomo_dl_mirror_hint"), style="Muted.TLabel", wraplength=440).grid(
+            row=3, column=1, sticky="w", padx=(8, 0), pady=(0, 6)
+        )
+
+        ttk.Checkbutton(
+            container,
+            text=self.t("update_auto_check"),
+            variable=self.auto_check_updates_var,
+            command=self._save_settings,
+        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(0, 8))
+
+        notes_box = tk.Text(
+            container,
+            width=62,
+            height=7,
+            wrap="word",
+            font=("Segoe UI", 9),
+            bg="#0F172A" if self.theme_mode == "dark" else "#F8FAFC",
+            fg="#E2E8F0" if self.theme_mode == "dark" else "#1E293B",
+            relief="solid",
+            borderwidth=1,
+        )
+        notes_box.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        notes_box.configure(state="disabled")
+
+        progress = ttk.Progressbar(container, mode="determinate", maximum=100, length=460)
+        progress.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        ttk.Label(container, textvariable=status_var, style="Muted.TLabel", wraplength=540).grid(
+            row=7, column=0, columnspan=2, sticky="w", pady=(0, 10)
+        )
+
+        btn_row = ttk.Frame(container)
+        btn_row.grid(row=8, column=0, columnspan=2, sticky="e")
+
+        def ui(fn) -> None:
+            try:
+                if dlg.winfo_exists():
+                    dlg.after(0, fn)
+            except tk.TclError:
+                pass
+
+        def set_notes(text: str) -> None:
+            notes_box.configure(state="normal")
+            notes_box.delete("1.0", "end")
+            notes_box.insert("1.0", text or "")
+            notes_box.configure(state="disabled")
+
+        def fmt_mb(n: int) -> str:
+            return f"{n / (1024 * 1024):.1f} MB"
+
+        def apply_release_info(info: AppReleaseInfo) -> None:
+            latest_release[0] = info
+            latest_var.set(info.tag)
+            set_notes(info.notes or info.html_url)
+            if is_newer_version(info.tag, APP_VERSION):
+                self._available_update = info
+                if self.update_btn is not None:
+                    try:
+                        self.update_btn.configure(text=f"⬆ {info.tag}", style="Primary.TButton")
+                    except tk.TclError:
+                        pass
+                status_var.set(self.t("update_available", tag=info.tag, current=APP_VERSION))
+                install_btn.configure(state="normal")
+            else:
+                status_var.set(self.t("update_up_to_date", version=APP_VERSION))
+                install_btn.configure(state="disabled")
+
+        def on_check() -> None:
+            if busy[0]:
+                return
+            busy[0] = True
+            check_btn.configure(state="disabled")
+            install_btn.configure(state="disabled")
+            progress.configure(mode="indeterminate")
+            progress.start(12)
+            status_var.set(self.t("update_checking"))
+
+            proxy_url = ""
+            if self._tunnel_is_running() and self.active_local_port:
+                proxy_url = f"http://127.0.0.1:{self.active_local_port}"
+
+            def _worker() -> None:
+                try:
+                    info = fetch_latest_app_release(proxy_url=proxy_url, timeout=15.0)
+
+                    def _ok(rel: AppReleaseInfo = info) -> None:
+                        busy[0] = False
+                        progress.stop()
+                        progress.configure(mode="determinate", value=0)
+                        check_btn.configure(state="normal")
+                        apply_release_info(rel)
+
+                    ui(_ok)
+                except Exception as exc:
+                    err_text = str(exc)
+
+                    def _fail() -> None:
+                        busy[0] = False
+                        progress.stop()
+                        progress.configure(mode="determinate", value=0)
+                        check_btn.configure(state="normal")
+                        status_var.set(self.t("update_failed", error=err_text))
+
+                    ui(_fail)
+
+            threading.Thread(target=_worker, daemon=True, name="update-check-dlg").start()
+
+        def on_install() -> None:
+            rel = latest_release[0]
+            if busy[0] or rel is None:
+                return
+            if not getattr(sys, "frozen", False):
+                messagebox.showinfo(APP_NAME, self.t("update_source_mode"), parent=dlg)
+                return
+            busy[0] = True
+            cancel_flag.clear()
+            mirror = mirror_var.get().strip()
+            self.settings["github_mirror"] = mirror
+            self._save_settings()
+            check_btn.configure(state="disabled")
+            install_btn.configure(state="disabled")
+            progress.configure(mode="indeterminate")
+            progress.start(12)
+            status_var.set(self.t("update_downloading", tag=rel.tag, done="0.0 MB", total=fmt_mb(rel.size)))
+
+            proxy_url = ""
+            if self._tunnel_is_running() and self.active_local_port:
+                proxy_url = f"http://127.0.0.1:{self.active_local_port}"
+
+            def on_progress(done: int, total: int) -> None:
+                if total > 0:
+                    pct = min(100.0, done * 100.0 / total)
+                    msg = self.t("update_downloading", tag=rel.tag, done=fmt_mb(done), total=fmt_mb(total))
+
+                    def _upd(p: float = pct, m: str = msg) -> None:
+                        progress.stop()
+                        progress.configure(mode="determinate", value=p)
+                        status_var.set(m)
+
+                    ui(_upd)
+
+            def _worker() -> None:
+                try:
+                    staged = download_app_update(
+                        rel,
+                        CONFIG_DIR / "updates",
+                        mirror_prefix=mirror,
+                        proxy_url=proxy_url,
+                        progress_callback=on_progress,
+                        cancel_check=cancel_flag.is_set,
+                    )
+
+                    def _ready(staged_exe: Path = staged) -> None:
+                        busy[0] = False
+                        progress.stop()
+                        progress.configure(mode="determinate", value=100)
+                        status_var.set(self.t("update_verifying"))
+                        messagebox.showinfo(
+                            APP_NAME,
+                            self.t("update_ready_restart", tag=rel.tag),
+                            parent=dlg,
+                        )
+                        try:
+                            launch_windows_self_update(Path(sys.executable), staged_exe)
+                            dlg.destroy()
+                            self._exit_completely()
+                        except Exception as exc:
+                            messagebox.showerror(
+                                APP_NAME,
+                                self.t("update_failed", error=str(exc)),
+                                parent=dlg,
+                            )
+                            check_btn.configure(state="normal")
+                            install_btn.configure(state="normal")
+
+                    ui(_ready)
+                except InterruptedError:
+                    def _cancelled() -> None:
+                        busy[0] = False
+                        progress.stop()
+                        check_btn.configure(state="normal")
+                        install_btn.configure(state="normal")
+                        status_var.set("")
+
+                    ui(_cancelled)
+                except Exception as exc:
+                    err_text = str(exc)
+
+                    def _fail() -> None:
+                        busy[0] = False
+                        progress.stop()
+                        progress.configure(mode="determinate", value=0)
+                        check_btn.configure(state="normal")
+                        install_btn.configure(state="normal")
+                        status_var.set(self.t("update_failed", error=err_text))
+                        messagebox.showerror(
+                            APP_NAME,
+                            self.t("update_failed", error=err_text),
+                            parent=dlg,
+                        )
+
+                    ui(_fail)
+
+            threading.Thread(target=_worker, daemon=True, name="update-download").start()
+
+        def on_open_release() -> None:
+            rel = latest_release[0]
+            webbrowser.open(rel.html_url if rel is not None else APP_RELEASES_PAGE)
+
+        def on_close() -> None:
+            cancel_flag.set()
+            dlg.destroy()
+
+        check_btn = ttk.Button(btn_row, text=self.t("update_check_btn"), command=on_check)
+        check_btn.pack(side="left", padx=(0, 6))
+        install_btn = ttk.Button(
+            btn_row,
+            text=self.t("update_install_btn"),
+            style="Primary.TButton",
+            state="disabled",
+            command=on_install,
+        )
+        install_btn.pack(side="left", padx=(0, 6))
+        ttk.Button(btn_row, text=self.t("update_open_release"), command=on_open_release).pack(side="left", padx=(0, 6))
+        ttk.Button(btn_row, text=self.t("mihomo_dl_cancel"), command=on_close).pack(side="left")
+
+        dlg.protocol("WM_DELETE_WINDOW", on_close)
+        if preloaded is not None:
+            apply_release_info(preloaded)
+        else:
+            dlg.after(80, on_check)
+        dlg.update_idletasks()
+        self.wait_window(dlg)
 
     def _open_mihomo_core_dialog(self) -> str | None:
         dlg = tk.Toplevel(self)
